@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Demanda Vehicular Urbana 3D - Optimizado</title>
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<style>
+  body { margin:0; background:#111; color:#fff; font-family: Arial, sans-serif; }
+  #panel {
+    position: fixed; left: 12px; top: 12px; width: 400px;
+    background: rgba(0,0,0,0.88); padding:14px; border-radius:10px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.6); z-index: 12;
+    max-height: calc(100vh - 24px); overflow:auto;
+  }
+  #panel h2 { margin:0 0 8px 0; font-size:18px; }
+  #panel label{ font-size:13px; display:block; margin-top:8px; }
+  input[type=range]{ width:100%; }
+  button{ width:48%; margin-top:8px }
+  #info { font-size:13px; margin-top:8px; color:#ddd; }
+  #grafica{ width:100vw; height:100vh; }
+  .small { font-size:12px; color:#bbb; }
+  .row { display:flex; gap:6px; }
+  .hint { font-size:12px; color:#aaa; margin-top:6px; }
+  .note { font-size:12px; color:#0f0; margin-top:8px; }
+</style>
+</head>
+<body>
+
+<div id="panel">
+  <h2>Demanda Vehicular Urbana 3D</h2>
+  <div class="small">Proyecto: Demanda Vehicular en Zona Urbana 3D</div>
+  <div class="small">Autores: Emmanuel Guzmán García y Jorge Lidio Barragán</div>
+  <div class="small">Materia: Modelos Matemáticos y Simulación</div>
+  <hr style="border:none;border-top:1px solid #222;margin:8px 0">
+
+  <label>A — Intensidad (A) <span id="vA"></span></label>
+  <input id="A" type="range" min="1" max="12" step="0.5" value="6">
+
+  <label>k — Decaimiento horizontal (k) <span id="vk"></span></label>
+  <input id="k" type="range" min="0.05" max="1.5" step="0.01" value="0.35">
+
+  <label>α — Crecimiento vertical (alpha) <span id="va"></span></label>
+  <input id="alpha" type="range" min="0" max="1.2" step="0.05" value="0.4">
+
+  <label>Z máximo (altura de integración) <span id="vzmax"></span></label>
+  <input id="zmax" type="range" min="2" max="20" step="1" value="8">
+
+  <label>Número de vehículos <span id="vCars"></span></label>
+  <input id="carsCount" type="range" min="0" max="60" step="1" value="13">
+
+  <div class="row" style="margin-top:8px;">
+    <button id="toggleHeat">Mapa de calor: ON</button>
+    <button id="toggleCars">Mostrar coches: ON</button>
+  </div>
+  <div class="row">
+    <button id="playAnim">Animar: OFF</button>
+    <button id="exportPNG">Captura (PNG)</button>
+  </div>
+
+  <div class="note">
+    Para mover, rotar o hacer zoom en la animación, primero PAUSA la animación:<br>
+    - Rotar: clic izquierdo + arrastrar <br>
+    - Pan: clic derecho + arrastrar <br>
+    - Zoom: rueda del mouse <br>
+    - Activar animación: botón "Animar"
+  </div>
+
+  <div id="info">
+    <div><b>Modelo:</b> ρ(x,y,z) = A · e<sup>-k(x²+y²)</sup> · (1 + α·z)</div>
+    <div style="margin-top:6px;"><b>Demanda total (D) ≈</b> <span id="Dval">calculando...</span> (unidad arb.)</div>
+  </div>
+</div>
+
+<div id="grafica"></div>
+
+<script>
+/* ======== UI ======== */
+const grafEl = document.getElementById('grafica');
+const A_slider = document.getElementById('A');
+const k_slider = document.getElementById('k');
+const alpha_slider = document.getElementById('alpha');
+const zmax_slider = document.getElementById('zmax');
+const carsCount_slider = document.getElementById('carsCount');
+
+const vA = document.getElementById('vA');
+const vk = document.getElementById('vk');
+const va = document.getElementById('va');
+const vzmax = document.getElementById('vzmax');
+const vCars = document.getElementById('vCars');
+
+const Dval = document.getElementById('Dval');
+const toggleHeatBtn = document.getElementById('toggleHeat');
+const toggleCarsBtn = document.getElementById('toggleCars');
+const playAnimBtn = document.getElementById('playAnim');
+const exportPNG = document.getElementById('exportPNG');
+
+let heatOn = true;
+let carsOn = true;
+let animOn = false; // animación apagada por defecto
+
+function updateLabels(){
+  vA.innerText = A_slider.value;
+  vk.innerText = k_slider.value;
+  va.innerText = alpha_slider.value;
+  vzmax.innerText = zmax_slider.value;
+  vCars.innerText = carsCount_slider.value;
+}
+updateLabels();
+
+/* ======== Helpers ======== */
+function boxVertices(xc,yc,width,depth,height, baseZ=0.05){
+  const hw = width/2, hd = depth/2;
+  const x = [xc-hw, xc+hw, xc+hw, xc-hw, xc-hw, xc+hw, xc+hw, xc-hw];
+  const y = [yc-hd, yc-hd, yc+hd, yc+hd, yc-hd, yc-hd, yc+hd, yc+hd];
+  const z = [baseZ, baseZ, baseZ, baseZ, baseZ+height, baseZ+height, baseZ+height, baseZ+height];
+  return {x,y,z};
+}
+function meshFromBox(xc,yc,w,d,h,color, baseZ=0.05){
+  const v = boxVertices(xc,yc,w,d,h, baseZ);
+  const i=[0,0,0,4,4,5,0,1,2,4,5,6];
+  const j=[1,2,3,5,6,7,4,5,3,5,6,7];
+  const k=[2,3,1,6,7,5,2,3,0,1,2,4];
+  return {type:'mesh3d', x:v.x, y:v.y, z:v.z, i,j,k, color: color, opacity:1, flatshading:true};
+}
+
+/* ======== Car paths ======== */
+let carPaths = [];
+function buildCarPaths(gridN, maxCars){
+  carPaths = [];
+  const half = Math.floor(gridN/2);
+  const lanes = [];
+  for(let i=-half+1; i<=half-1; i+=3){
+    lanes.push({dir:'H+', y:i});
+    lanes.push({dir:'H-', y:i});
+    lanes.push({dir:'V+', x:i});
+    lanes.push({dir:'V-', x:i});
+  }
+  const steps = 260;
+  for(const lane of lanes){
+    const path = {x:[], y:[]};
+    for(let s=0; s<steps; s++){
+      const t = s/(steps-1);
+      if(lane.dir === 'H+'){ path.x.push(-half + t*(gridN-1)); path.y.push(lane.y + 0.12*Math.sin(s*0.25)); }
+      else if(lane.dir === 'H-'){ path.x.push(half - t*(gridN-1)); path.y.push(lane.y + 0.12*Math.sin(s*0.25)); }
+      else if(lane.dir === 'V+'){ path.x.push(lane.x + 0.12*Math.sin(s*0.25)); path.y.push(-half + t*(gridN-1)); }
+      else if(lane.dir === 'V-'){ path.x.push(lane.x + 0.12*Math.sin(s*0.25)); path.y.push(half - t*(gridN-1)); }
+    }
+    carPaths.push(path);
+    if(carPaths.length >= maxCars) return;
+  }
+}
+
+/* ======== Buildings (fixed) ======== */
+let buildingTraces = [];
+function generateBuildings(gridN){
+  if(buildingTraces.length>0) return; // edificios fijos
+  const half = Math.floor(gridN/2);
+  const xs = []; for(let i=-half;i<=half;i++) xs.push(i);
+  const ys = xs.slice();
+  for(let ix=0; ix<xs.length; ix++){
+    for(let iy=0; iy<ys.length; iy++){
+      const isStreet = ((ix%3)===0) || ((iy%3)===0);
+      if(isStreet) continue;
+      const x = xs[ix], y = ys[iy];
+      const h = 0.25; // edificios bajos y fijos
+      buildingTraces.push(meshFromBox(x,y,0.6,0.6,h,'rgb(120,120,120)',0.05));
+    }
+  }
+}
+
+/* ======== Scene ======== */
+let tAnim = 0;
+let carTraceIndex = -1;
+let heatTraceIndex = -1;
+let FPS = 20;
+let lastTime = 0;
+
+function generateScene(){
+  updateLabels();
+  const gridN = 21; 
+  generateBuildings(gridN);
+
+  const traces = [];
+
+  // Ground
+  traces.push({
+    type:'surface', x:[[-10,10],[-10,10]], y:[[-10,-10],[10,10]],
+    z:[[-0.15,-0.15],[-0.15,-0.15]],
+    colorscale:[[0,'#1e1e1e'],[1,'#2a2a2a']],
+    showscale:false, opacity:0.42, hoverinfo:'skip'
+  });
+
+  traces.push(...buildingTraces); // edificios fijos
+
+  // Heatmap inicial
+  const Z = Array(gridN).fill().map(()=>Array(gridN).fill(0));
+  const Xmat = [], Ymat=[];
+  const half = Math.floor(gridN/2);
+  const xs=[]; for(let i=-half;i<=half;i++) xs.push(i);
+  const ys=xs.slice();
+  for(let iy=0; iy<ys.length; iy++){ Xmat.push(xs.slice()); Ymat.push(xs.map(_=>ys[iy])); }
+
+  traces.push({
+    type:'surface', x:Xmat, y:Ymat, z:Z,
+    surfacecolor: Z, colorscale:'Hot', opacity:0.55,
+    showscale: false
+  });
+  heatTraceIndex = traces.length-1;
+
+  // Coches inicial
+  buildCarPaths(xs.length, parseInt(carsCount_slider.value));
+  const Xc=[], Yc=[], Zc=[];
+  for(let ci=0; ci<carPaths.length; ci++){
+    const path = carPaths[ci];
+    const idx0 = Math.floor((tAnim + ci*6) % path.x.length);
+    Xc.push(path.x[idx0]); Yc.push(path.y[idx0]); Zc.push(0.25);
+  }
+  traces.push({type:'scatter3d', mode:'markers', name:'Vehículos', x:Xc, y:Yc, z:Zc,
+    marker:{size:5,color:'lime', symbol:'square'}, hoverinfo:'skip'});
+  carTraceIndex = traces.length-1;
+
+  const layout = {
+    scene: {
+      xaxis:{title:'X', backgroundcolor:'#111', gridcolor:'#333'},
+      yaxis:{title:'Y', backgroundcolor:'#111', gridcolor:'#333'},
+      zaxis:{title:'Altura / Densidad', backgroundcolor:'#111', gridcolor:'#333'},
+      aspectmode:'manual', aspectratio:{x:1,y:1,z:0.5}
+    },
+    margin:{l:0,r:0,b:0,t:0},
+    paper_bgcolor:'#111', plot_bgcolor:'#111',
+    uirevision: 'keep-camera'
+  };
+
+  Plotly.react(grafEl, traces, layout);
+}
+
+function updateCarsAndHeat(){
+  if(carTraceIndex<0 || heatTraceIndex<0) return;
+  const X=[], Y=[], Zc=[];
+  const gridN = 21;
+  const half = Math.floor(gridN/2);
+  const xs=[]; for(let i=-half;i<=half;i++) xs.push(i);
+  const ys=xs.slice();
+
+  // Coches
+  if(carsOn){
+    for(let ci=0; ci<carPaths.length; ci++){
+      const path = carPaths[ci];
+      const idx = Math.floor((tAnim + ci*6) % path.x.length);
+      X.push(path.x[idx]); Y.push(path.y[idx]); Zc.push(0.25);
+    }
+  }
+  Plotly.restyle(grafEl, {x:[X], y:[Y], z:[Zc]}, [carTraceIndex]);
+
+  // Heatmap tipo olas
+  const Z=[];
+  for(let iy=0; iy<ys.length; iy++){
+    const row=[];
+    for(let ix=0; ix<xs.length; ix++){
+      let density=0;
+      for(let ci=0; ci<carPaths.length; ci++){
+        const path = carPaths[ci];
+        const idx = Math.floor((tAnim + ci*5) % path.x.length);
+        const dx = xs[ix]-path.x[idx], dy = ys[iy]-path.y[idx];
+        density += Math.exp(-dx*dx - dy*dy);
+      }
+      row.push(density);
+    }
+    Z.push(row);
+  }
+  Plotly.restyle(grafEl, {z:[Z], surfacecolor:[Z]}, [heatTraceIndex]);
+}
+
+/* ======== Anim ======== */
+function animTick(time){
+  if(!lastTime) lastTime=time;
+  if(animOn && (time-lastTime>1000/FPS)){
+    tAnim+=1;
+    updateCarsAndHeat();
+    lastTime=time;
+  }
+  requestAnimationFrame(animTick);
+}
+
+/* UI events */
+A_slider.oninput = k_slider.oninput = alpha_slider.oninput = zmax_slider.oninput = carsCount_slider.oninput = ()=>{
+  updateLabels();
+  buildCarPaths(21, parseInt(carsCount_slider.value));
+  updateCarsAndHeat();
+};
+toggleHeatBtn.onclick = ()=>{
+  heatOn = !heatOn;
+  toggleHeatBtn.innerText = heatOn?'Mapa de calor: ON':'Mapa de calor: OFF';
+  Plotly.restyle(grafEl,{opacity: heatOn?0.55:0},[heatTraceIndex]);
+};
+toggleCarsBtn.onclick = ()=>{
+  carsOn = !carsOn;
+  toggleCarsBtn.innerText = carsOn?'Mostrar coches: ON':'Mostrar coches: OFF';
+  updateCarsAndHeat();
+};
+playAnimBtn.onclick = ()=>{
+  animOn = !animOn;
+  playAnimBtn.innerText = animOn?'Animar: ON':'Animar: OFF';
+};
+exportPNG.onclick = ()=>{
+  Plotly.toImage(grafEl,{format:'png',height:900,width:1400}).then(url=>{
+    const a=document.createElement('a'); a.href=url; a.download='demanda_vehicular_capture.png'; a.click();
+  });
+};
+
+/* ======== Start ======== */
+generateScene();
+requestAnimationFrame(animTick);
+</script>
+</body>
+</html>
+
